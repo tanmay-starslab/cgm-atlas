@@ -271,3 +271,15 @@ def test_card_kernel_floor_matches_the_manifest():
     assert re.search(rf"gas h_eff = max\(h, {fmt(gas)}\)", card), "card gas floor differs from the manifest"
     assert re.search(rf"stars h_eff = max\(h, {fmt(stars)}\)", card), "card star floor differs from the manifest"
     assert f"kernel.h_min_voxels_gas` = {gas:g}" in card and f"kernel.h_min_voxels` = {stars:g}" in card
+
+
+def test_derived_entropy_K_with_zero_electron_cells():
+    """#1496: x_e = 0 cells (SIMBA/FIRE cold gas) must give finite K with zero weight, not inf."""
+    import numpy as np
+    spec = importlib.util.spec_from_file_location("build_derived", ROOT / "deploy" / "data" / "build_derived.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["build_derived"] = mod
+    spec.loader.exec_module(mod)
+    K, w = mod.entropy_K(np.array([1e6, 1e6, 1e4]), np.array([1e-3, 0.0, 1e-3]))
+    assert np.isfinite(K).all() and list(w) == [1.0, 0.0, 1.0] and K[1] == 0.0
+    assert K[0] > 0 and K[2] < K[0]

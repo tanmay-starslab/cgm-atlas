@@ -383,7 +383,8 @@ class RemoteWorker:
         self.headers = {"Authorization": f"Bearer {token}"}
         self.client = client or httpx.Client(timeout=httpx.Timeout(poll_s + 15, connect=10))
         # the coordinator scores + saves the result before answering: allow far longer than a long-poll
-        self.result_timeout = httpx.Timeout(result_timeout_s, connect=10)
+        # plain tuple (connect, read, write, pool): accepted by httpx and httpx2 (starlette's TestClient uses httpx2 when installed)
+        self.result_timeout = (10.0, result_timeout_s, result_timeout_s, result_timeout_s)
         self.poll_s, self.heartbeat_s, self.max_backoff = poll_s, heartbeat_s, max_backoff
         self.gen, self.gen_spec, self.gen_kwargs = generator, gen_spec, dict(gen_kwargs or {})
         self.workdir = workdir
