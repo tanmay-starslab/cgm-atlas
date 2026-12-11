@@ -67,6 +67,26 @@ def finite_json(o):
     return None if isinstance(o, float) and not math.isfinite(o) else o
 
 
+def apply_levels(man):
+    """Use the level boxes / L0 radial mask of the hosted manifest (ICM packs are 4000/1000/250/62.5/15 kpc, no mask; the default
+    400/100/25/6.25/1.5 would deposit the right cells into the wrong boxes). No-op for the standard packs."""
+    for L, lv in man["levels"].items():
+        if L.startswith("L"):
+            V.ALL_GAS_LEVELS[L] = float(lv["half_kpc"])
+            if L in V.GAS_LEVELS: V.GAS_LEVELS[L] = float(lv["half_kpc"])
+            if lv.get("r_mask_kpc") is None: V.R_MASK_KPC.pop(L, None)
+            else: V.R_MASK_KPC[L] = float(lv["r_mask_kpc"])
+
+
+def entropy_K(T, n_e):
+    """(K, Kw) [keV cm^2]. x_e = 0 cells (cold neutral gas in SIMBA/FIRE) have n_e = 0 and no electron entropy (K would be inf):
+    K = 0 there and the weight Kw = 0, so the mass-weighted mean runs over the n_e > 0 mass only."""
+    n_e = np.asarray(n_e, dtype=np.float64)
+    with np.errstate(divide="ignore"):
+        K = np.where(n_e > 0, K_B * np.asarray(T) / KEV_ERG * n_e ** (-2.0 / 3.0), 0.0)
+    return K, (n_e > 0).astype(np.float64)
+
+
 def cell_inputs(cache, cutout):
     """float64 per-cell arrays in slim-cutout order, plus the independent T check (cache T vs h5py recomputation)."""
     import h5py
@@ -85,7 +105,7 @@ def cell_inputs(cache, cutout):
     c["rho"] = rho
     c["Pth"] = rho / (mu * M_P) * c["T"]                          # n T, T from the shipped cache (== h5py T, see T_rel_err)
     n_e = xe * X_H * rho / M_P
-    c["K"] = K_B * c["T"] / KEV_ERG * n_e ** (-2.0 / 3.0)
+    c["K"], c["Kw"] = entropy_K(c["T"], n_e)
     c["vel"] = V.cell_velocities(cutout, c["pos_disk"])
     return c
 
@@ -106,7 +126,7 @@ def deposit_level(c, level, workers):
     """One scatter -> float cubes {rho, OVIII, Pth, K, vx, vy, vz, sigvx.., m}; L0 masked beyond 400 kpc."""
     m = c["m"]
     q = {"m": m, "N_OVIII": c["OVIII"] * c["V_cm3"] if "OVIII" in c else None,
-         "mP": m * c["Pth"], "mK": m * c["K"]}
+         "mP": m * c["Pth"], "mK": m * c["K"], "mKw": m * c["Kw"]}
     for i, a in enumerate("xyz"):
         q[f"mv{a}"] = m * c["vel"][:, i]
         q[f"mv{a}2"] = m * c["vel"][:, i] ** 2
@@ -124,8 +144,10 @@ def deposit_level(c, level, workers):
         a = np.full(G["m"].shape, np.nan)
         np.divide(num, G["m"], out=a, where=keep)
         return a
-    for k, qn in (("Pth", "mP"), ("K", "mK")):
-        out[k] = np.nan_to_num(mean(G[qn]), nan=0.0)
+    out["Pth"] = np.nan_to_num(mean(G["mP"]), nan=0.0)
+    a = np.full(G["m"].shape, np.nan)                      # K: mass-weighted over the n_e > 0 mass only
+    np.divide(G["mK"], G["mKw"], out=a, where=keep & (G["mKw"] > 0))
+    out["K"] = np.nan_to_num(a, nan=0.0)
     if "N_OVIII" in G:
         out["OVIII"] = np.where(msk if msk is not None else True, G["N_OVIII"] / vvox, 0.0)
     for a in "xyz":
@@ -153,12 +175,14 @@ def main():
     ap.add_argument("--ion-table-dir", default=None)
     ap.add_argument("--base-manifest", default=None)
     ap.add_argument("--galaxy", default=None, help="galaxy.json / record.json of the object (default: the 488530 record)")
+    ap.add_argument("--only-new", action="store_true", help="with --base-manifest: write a manifest holding only the new fields (separate derived dataset)")
     ap.add_argument("--no-oviii", action="store_true")
     ap.add_argument("--workers", type=int, default=1)
     a = ap.parse_args()
     if a.galaxy:                                        # frame, centre, SubhaloVel, R200c of this object
         from tngsight import config
         config.use_galaxy(a.galaxy)
+    if a.base_manifest: apply_levels(json.loads(Path(a.base_manifest).read_text()))
     out = Path(a.out); viz = out / "viz"; cdir = out / "cache"; cdir.mkdir(parents=True, exist_ok=True)
     levels = a.levels.split(",")
     rep = {"timings": {}}
@@ -228,7 +252,11 @@ def main():
         man = json.loads(man_path.read_text())
         if set(man["gas"]["levels"]) != set(levels):
             raise SystemExit(f"manifest gas.levels {man['gas']['levels']} != --levels {levels}")
-        man["gas"]["fields"].update(fields)
+        if a.only_new:                                 # derived-only manifest for a separate dataset: same frame/levels, only the new fields
+            man["gas"]["fields"] = fields
+            man["gas"].pop("vectors", None); man.pop("stars", None)
+        else:
+            man["gas"]["fields"].update(fields)
         (viz).mkdir(parents=True, exist_ok=True)
         (viz / "manifest_v2.json").write_text(json.dumps(finite_json(man), indent=1, allow_nan=False) + "\n")
     else:

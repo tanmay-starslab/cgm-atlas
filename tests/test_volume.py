@@ -717,3 +717,20 @@ def test_l1_128_ovi_column_face_b050(tmp_path):
     col = math.log10(D.cube_column(dens, 100.0, a, b, 4.0) * CM)
     print(json.dumps({"ref": ref, "cube128": col, "d": col - ref, "seg_kpc": float(np.linalg.norm(b - a))}))
     assert abs(col - ref) <= 0.15
+
+
+def test_cell_velocities_position_tolerance(tmp_path):
+    """Round-off (1e-12 kpc) in the disk rotation must pass (TNG cutouts differ ~1e-13 from the cache); a real offset must not."""
+    import h5py
+    rng = np.random.default_rng(3)
+    x_box = np.asarray(config.GALAXY["center_kpc"]) + rng.uniform(-50, 50, (20, 3))
+    p = tmp_path / "cut.hdf5"
+    with h5py.File(p, "w") as f:
+        f.create_group("Header").attrs["Time"] = 1.0
+        g = f.create_group("PartType0")
+        g["Coordinates"] = (x_box * V.TNG_H).astype(np.float32)
+        g["Velocities"] = np.zeros((20, 3), np.float32)
+    pos = D.to_disk((x_box * V.TNG_H).astype(np.float32).astype(np.float64) / V.TNG_H)
+    assert V.cell_velocities(p, pos + 1e-12).shape == (20, 3)
+    with pytest.raises(RuntimeError, match="order"):
+        V.cell_velocities(p, pos + 1e-6)

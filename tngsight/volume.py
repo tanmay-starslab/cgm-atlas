@@ -411,7 +411,7 @@ def cell_velocities(cutout, pos_disk=None) -> np.ndarray:
         if pos_disk is not None:
             x = f["PartType0"]["Coordinates"][:].astype(np.float64) / TNG_H
             d = float(np.max(np.abs(D.to_disk(x) - np.asarray(pos_disk))))
-            if d != 0.0:
+            if d > 1e-9:   # float round-off of the disk rotation is ~1e-13 kpc; a different order gives >> kpc
                 raise RuntimeError(f"cell_velocities: cutout order differs from the cached cells (max|Δpos| {d} kpc)")
         v = f["PartType0"]["Velocities"][:].astype(np.float64) * math.sqrt(a)
     return to_disk_velocity(v)
